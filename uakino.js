@@ -14,7 +14,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
   var COMPONENT = 'uakino';
   var DEFAULT_DOMAIN = 'https://uakino.best';
 
@@ -165,8 +165,15 @@
       }
       onOk(body);
     }, function (a, b) {
-      log('error:', url, a, b);
-      if (onError) onError('network');
+      var status = 0;
+      try {
+        status = (a && a.status) || (a && a.target && a.target.status) || 0;
+      } catch (e) {}
+
+      log('error:', url, 'status:', status, a, b);
+
+      // 403 = Cloudflare-челендж, решта — мережа/CORS
+      if (onError) onError(status === 403 ? 'blocked' : 'network');
     }, false, {
       dataType: 'text',
       headers: headers
@@ -563,7 +570,57 @@
     });
   }
 
-  function openMovie(movie) {
+  /*
+    Спроба пройти Cloudflare всередині Lampa: показуємо сторінку сайту в iframe,
+    челендж виконується у WebView і ставить cookie cf_clearance.
+    Далі кожні 3 с перевіряємо, чи сайт уже віддає HTML.
+  */
+  function passChallenge(onPass, onFail) {
+    var overlayId = 'uakino-challenge';
+
+    $('#' + overlayId).remove();
+
+    var overlay = $(
+      '<div id="' + overlayId + '" style="position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;background:#000;display:flex;flex-direction:column">' +
+        '<div style="padding:0.8em 1.2em;color:#fff;font-size:1.1em">UAKino: проходимо перевірку Cloudflare. Вікно закриється саме.</div>' +
+        '<iframe src="' + domain() + '/" style="flex:1;width:100%;border:0;background:#fff"></iframe>' +
+        '<div class="uakino-challenge-close selector" tabindex="0" style="padding:0.6em 1.2em;color:#f66;font-size:1em">Закрити</div>' +
+      '</div>'
+    );
+
+    $('body').append(overlay);
+
+    var finished = false;
+    var tries = 0;
+
+    function finish(ok) {
+      if (finished) return;
+      finished = true;
+      clearInterval(timer);
+      overlay.remove();
+      if (ok) onPass();
+      else onFail();
+      toggleController();
+    }
+
+    overlay.find('.uakino-challenge-close').on('click', function () {
+      finish(false);
+    }).on('hover:enter', function () {
+      finish(false);
+    });
+
+    var timer = setInterval(function () {
+      tries++;
+
+      if (tries > 15) return finish(false);
+
+      request(domain() + '/', { timeout: 8000 }, function () {
+        finish(true);
+      }, function () {});
+    }, 3000);
+  }
+
+  function openMovie(movie, retried) {
     if (!movie || !movie.title) return;
 
     loading(true);
@@ -590,10 +647,20 @@
     }, function (error) {
       loading(false);
 
+      trace('помилка запиту: ' + error);
+
+      if (!retried && (error === 'blocked' || error === 'network')) {
+        return passChallenge(function () {
+          openMovie(movie, true);
+        }, function () {
+          notify('Cloudflare не пропустив. Запустіть uakino-proxy на ПК і вкажіть проксі в налаштуваннях UAKino.');
+        });
+      }
+
       if (error === 'blocked') {
         notify('uakino.best заблоковано (Cloudflare). Вкажіть проксі в налаштуваннях UAKino.');
       } else {
-        notify('UAKino: помилка пошуку');
+        notify('UAKino: помилка пошуку (' + error + ')');
       }
     });
   }
